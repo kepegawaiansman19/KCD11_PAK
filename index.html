@@ -175,7 +175,7 @@ let sel='',per='',eid='',uid='',cur='dash';
 let AF={q:'',jenjang:'',npsn:'',status:''}; // filter Admin
 let SF={q:'',status:''}; // filter Sekolah
 let UF={q:'',jenjang:''}; // filter Kelola Akun
-let DIRTY=0,SYNCING=false,IMP=null,SK_MODE='';
+let DIRTY=0,SYNCING=false,IMP=null,SK_MODE='',SK_EDIT='';
 const BLN_MAP={januari:1,februari:2,maret:3,april:4,mei:5,juni:6,juli:7,agustus:8,september:9,oktober:10,november:11,desember:12};
 const PR_LIST=['Sangat Baik','Butuh Perbaikan','Sangat Kurang','Kurang','Baik'];
 const J_LIST=Object.keys({ 'Ahli Pertama':1,'Ahli Muda':1,'Ahli Madya':1,'Ahli Utama':1,'Pemula':1,'Terampil':1,'Mahir':1,'Penyelia':1 });
@@ -867,7 +867,7 @@ function skBoxHtml(p,r){
    ?`Sesuai kebijakan BKN (PermenPAN-RB 1/2023 &amp; PerBKN 3/2023), kenaikan jenjang <b>mereset Angka Kredit menjadi 0,000</b>. Kelebihan ${n3(Math.max(0,r.total-r.j.kj))} AK bersifat pakai habis (tidak dibawa). Histori penilaian sebelumnya tetap tersimpan sebagai arsip.`
    :`Kelebihan ${n3(Math.max(0,r.total-r.need))} AK tetap <b>diakumulasikan</b> (total AK ${n3(r.total)} dibawa untuk KP/KJ berikutnya dalam jenjang ${h(p.jenjang)}).`
   }</div>
-  <p style="margin:10px 0 0"><button class="b ${isKJ?'au':''}" onclick="applySK('${isKJ?'KJ':'KP'}')">✓ ${isKJ?'Terapkan SK KJ &amp; Reset AK':'Terapkan SK KP'}</button> <button class="b gh" onclick="SK_MODE='';pak()">Batal</button></p>
+  <p style="margin:10px 0 0"><button class="b ${isKJ?'au':''}" onclick="applySK('${isKJ?'KJ':'KP'}')">✓ ${isKJ?'Terapkan SK KJ &amp; Reset AK':'Terapkan SK KP'}</button> <button class="b gh" onclick="SK_MODE='';SK_EDIT='';pak()">Batal</button></p>
  </div>`;
 }
 function applySK(mode){
@@ -908,6 +908,46 @@ function applySK(mode){
  }
 }
 
+function skHistHtml(p){
+ const sks=D.PAK.filter(x=>x.nip===p.nip&&(x.jenis==='SK-KP'||x.jenis==='SK-KJ'));
+ if(!sks.length)return'';
+ return `<div class="c np"><b>Riwayat SK KP / KJ</b>
+  ${sks.map(x=>SK_EDIT===x.id
+   ?`<div class="sk-box" style="margin-top:8px">
+     <b>Ubah ${h(x.jenis)}</b>
+     <div class="g" style="margin-top:8px">
+      <div><label>Tanggal / TMT SK</label><input id="ske-tgl" type="date" value="${h(x.tanggal||'')}"></div>
+      <div><label>Keterangan / Nomor SK</label><input id="ske-ket" value="${h(x.keterangan||'')}"></div>
+     </div>
+     <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-weight:500;color:var(--ink)"><input id="ske-sync" type="checkbox" style="width:auto" checked> Ikut perbarui TMT ${x.jenis==='SK-KJ'?'Jabatan &amp; Pangkat':'Pangkat'} pegawai dengan tanggal ini</label>
+     <p style="margin:10px 0 0"><button class="b sm" onclick="saveSkEdit('${h(x.id)}')">Simpan Perubahan</button> <button class="b gh sm" onclick="SK_EDIT='';pak()">Batal</button></p>
+    </div>`
+   :`<div class="sk-hist" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+     <span><b>${h(x.jenis)}</b> · ${h(dmy(x.tanggal||''))} · ${h(x.keterangan)}</span>
+     <span><button class="s" style="color:var(--ink)" onclick="SK_EDIT='${h(x.id)}';pak()">Ubah</button><button class="s" onclick="del(this,'PAK','${h(x.id)}')">Hapus</button></span>
+    </div>`
+  ).join('')}
+  <p class="hint">Jika salah menerbitkan SK dan sudah menghapus riwayatnya, Anda juga dapat menyesuaikan pangkat, jenjang, TMT, atau AK awal di tab <b>Data pegawai</b>.</p>
+ </div>`;
+}
+function saveSkEdit(id){
+ const x=D.PAK.find(i=>String(i.id)===String(id));if(!x)return;
+ const tglNew=$('#ske-tgl').value;
+ const ketNew=$('#ske-ket').value.trim();
+ const syncTmt=$('#ske-sync')&&$('#ske-sync').checked;
+ x.tanggal=tglNew;
+ x.keterangan=ketNew;
+ if(syncTmt&&tglNew){
+  const p=D.Pegawai.find(i=>i.nip===x.nip);
+  if(p){
+   if(x.jenis==='SK-KJ'){p.tmtJabatan=tglNew;p.tmtPangkat=tglNew;}
+   else{p.tmtPangkat=tglNew;}
+  }
+ }
+ SK_EDIT='';DIRTY++;saveDraft();render();
+ msg(`Riwayat ${x.jenis} diperbarui (${DIRTY} perubahan belum disinkron).`,true);
+}
+
 // ---- TAB SEKOLAH: PENILAIAN DAN PAK ----
 function pak(){
  const{p,pr,r}=ctx();
@@ -917,7 +957,7 @@ function pak(){
  <div class="g" style="align-items:end">
   <div><label>Cari cepat nama / NIP pegawai</label><input placeholder="Ketik untuk menyaring daftar..." oninput="filterPakSel(this.value)"></div>
   <div style="max-width:190px"><button class="b gh" style="width:100%" onclick="tab('peg');scrollTo(0,0)">↑ Upload PDF PAK</button></div>
-  <div><label>Pilih Pegawai</label><select id="pak-sel" onchange="sel=this.value;per='';SK_MODE='';pak()">${D.Pegawai.map(x=>`<option value="${h(x.nip)}"${x.nip==sel?' selected':''}>${h(x.nama)} (${h(x.nip)})</option>`).join('')}</select></div>
+  <div><label>Pilih Pegawai</label><select id="pak-sel" onchange="sel=this.value;per='';SK_MODE='';SK_EDIT='';pak()">${D.Pegawai.map(x=>`<option value="${h(x.nip)}"${x.nip==sel?' selected':''}>${h(x.nama)} (${h(x.nip)})</option>`).join('')}</select></div>
  </div>
  <div class="sum-grid">
   <div class="sum-box"><span>AK PAK Konvensional</span><b>${r.akKonv!=null?n3(r.akKonv):'-'}</b></div>
@@ -934,7 +974,7 @@ function pak(){
  <div><label>Predikat kinerja</label><select id="n-p">${Object.keys(PR).map(x=>`<option${x=='Baik'?' selected':''}>${x}</option>`).join('')}</select></div></div>
  <p style="margin-bottom:0"><button class="b" onclick="addN()">Tambah penilaian (PAK Konversi)</button> <button class="b au" onclick="addI()">Tambah AK peningkatan ijazah (bulan = Sampai bulan)</button></p></div></div>
  <div class="c tw np"><table><thead><tr><th>Tahun</th><th>Periode</th><th>Keterangan</th><th>AK</th><th></th></tr></thead><tbody>${all.map(n=>`<tr style="${+n.tahun<+p.mulaiTahun?'opacity:.45':''}${n.id==per?';font-weight:700':''}"><td>${h(n.tahun)}</td><td>${mp(+n.bulanMulai,+n.bulanSelesai)}</td><td>${h(n.predikat||n.catatan)}</td><td>${n3(r.ak(n))}</td><td>${PR[n.predikat]?`<button class="s" style="color:var(--ink)" onclick="per='${h(n.id)}';pak()">Cetak periode ini</button>`:''}<button class="s" onclick="del(this,'Penilaian','${h(n.id)}')">Hapus</button></td></tr>`).join('')}</tbody></table></div>
- ${(()=>{const sks=D.PAK.filter(x=>x.nip===p.nip&&(x.jenis==='SK-KP'||x.jenis==='SK-KJ'));return sks.length?`<div class="c np"><b>Riwayat SK KP / KJ</b>${sks.map(x=>`<div class="sk-hist"><b>${h(x.jenis)}</b> · ${h(x.keterangan)}</div>`).join('')}</div>`:''})()}
+ ${skHistHtml(p)}
  ${pr?`<div class="c np"><b>${h(p.nama)}: AK kumulatif ${n3(r.total)}${r.need==null?'':' dari kebutuhan '+n3(r.need)+' ('+r.jenis+')'}</b><p>${r.need==null?'<span class="tag">Sudah di pangkat/jenjang tertinggi</span>':t(r.akOk,'AK terpenuhi')+t(r.pBaik,'predikat minimal Baik '+r.N+' tahun terakhir')+(r.jenis=='KP'?t(r.masa,'minimal 2 tahun di pangkat'):'')}</p>
  <p class="hint">${r.jenis=='KP'?'Kelebihan AK dibawa ke KP berikutnya dalam jenjang yang sama. Jika KP bersamaan dengan KJ, lakukan KJ lebih dulu.':'Cek manual: tersedia kebutuhan jabatan dan lulus uji kompetensi. Kelebihan AK tidak dibawa (pakai habis).'}</p>
  <div class="g" style="margin-top:10px"><div><label>Nomor dokumen pertama (dokumen 2 dan 3 otomatis +1 dan +2)</label><input id="d-no" type="number" value="${cfg().noAwal}" onchange="docs()"></div><div><label>Tanggal penetapan</label><input id="d-tgl" type="date" value="${new Date().toISOString().slice(0,10)}" onchange="docs()"></div></div>
