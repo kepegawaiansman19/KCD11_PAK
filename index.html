@@ -88,6 +88,11 @@ a.dblink:hover{text-decoration:underline}
 .imp-prev{margin-top:12px;background:#faf9f7;border:1px solid var(--ln);border-radius:10px;padding:14px}
 .imp-grid{display:grid;gap:6px 14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));font-size:13px;margin:8px 0 12px}
 .imp-grid div span{color:var(--mut);font-size:11.5px;display:block}
+.sk-box{margin-top:12px;background:#fff9f5;border:1.5px solid #ffd4b8;border-radius:10px;padding:14px}
+.sk-box.kj{background:#fdf3f2;border-color:#f4c1bc}
+.sk-note{margin:10px 0 0;font-size:12.5px;padding:8px 10px;border-radius:8px;background:#e6f6ee;color:#0f7a4c;font-weight:500}
+.sk-box.kj .sk-note{background:#fdeceb;color:#b42318}
+.sk-hist{margin-top:10px;padding:10px 12px;background:#faf9f7;border:1px solid var(--ln);border-radius:8px;font-size:12.5px}
 /* Dokumen cetak */
 .doc{background:#fff;color:#000;font:12px/1.35 'Times New Roman',Times,serif;padding:24px 28px;margin-bottom:14px;border:1px solid var(--ln)}
 .doc table{border-collapse:collapse;width:100%}
@@ -170,7 +175,7 @@ let sel='',per='',eid='',uid='',cur='dash';
 let AF={q:'',jenjang:'',npsn:'',status:''}; // filter Admin
 let SF={q:'',status:''}; // filter Sekolah
 let UF={q:'',jenjang:''}; // filter Kelola Akun
-let DIRTY=0,SYNCING=false,IMP=null;
+let DIRTY=0,SYNCING=false,IMP=null,SK_MODE='';
 const BLN_MAP={januari:1,februari:2,maret:3,april:4,mei:5,juni:6,juli:7,agustus:8,september:9,oktober:10,november:11,desember:12};
 const PR_LIST=['Sangat Baik','Butuh Perbaikan','Sangat Kurang','Kurang','Baik'];
 const J_LIST=Object.keys({ 'Ahli Pertama':1,'Ahli Muda':1,'Ahli Madya':1,'Ahli Utama':1,'Pemula':1,'Terampil':1,'Mahir':1,'Penyelia':1 });
@@ -824,6 +829,85 @@ function editP(id){const p=D.Pegawai.find(x=>x.id==id);if(!p)return;eid=id;PF.fo
 function saveP(){const o={id:eid};[...PF,'pangkat'].forEach(k=>o[k]=$('#p-'+k).value);
  if(!o.nip||!o.nama)return msg('NIP dan nama wajib diisi.');eid='';run('save','Pegawai',o)}
 
+// ---- TERBIT SK KP / SK KJ (Sesuai PermenPAN-RB 1/2023 & PerBKN 3/2023) ----
+function skTargets(p,r){
+ const idx=r.j.p.indexOf(p.pangkat);
+ const nextKP=idx>=0&&idx<r.j.p.length-1?r.j.p[idx+1]:null;
+ const nextJ=NEXT[p.jenjang];
+ const nextKJ=nextJ&&J[nextJ]?{jenjang:nextJ,pangkat:J[nextJ].p[0]}:null;
+ return{
+  nextKP,nextKJ,
+  okKP:r.need!=null&&r.total>=r.need&&!!nextKP,
+  okKJ:r.j.kj!=null&&r.total>=r.j.kj&&!!nextKJ
+ };
+}
+function skBtnsHtml(p,r){
+ const tk=skTargets(p,r);
+ let s='';
+ if(tk.okKP)s+=`<button class="b gh" onclick="SK_MODE='KP';pak()">↑ Terbitkan SK KP</button> `;
+ if(tk.okKJ)s+=`<button class="b gh" style="border-color:var(--no);color:var(--no)" onclick="SK_MODE='KJ';pak()">★ Terbitkan SK KJ (Reset AK)</button>`;
+ return s;
+}
+function skBoxHtml(p,r){
+ if(!SK_MODE)return'';
+ const tk=skTargets(p,r),isKJ=SK_MODE==='KJ';
+ if(isKJ&&!tk.okKJ)return'';
+ if(!isKJ&&!tk.okKP)return'';
+ const today=new Date().toISOString().slice(0,10);
+ const defMulai=new Date().getFullYear()+1;
+ return `<div class="sk-box ${isKJ?'kj':''}">
+  <b>${isKJ?'Konfirmasi Terbit SK Kenaikan Jenjang (KJ)':'Konfirmasi Terbit SK Kenaikan Pangkat (KP)'}</b>
+  <div class="g" style="margin-top:10px">
+   <div><label>Perubahan</label><input type="text" readonly value="${isKJ?`${p.jenjang} (${p.pangkat}) → ${tk.nextKJ.jenjang} (${tk.nextKJ.pangkat})`:`${p.jenjang} (${p.pangkat}) → ${p.jenjang} (${tk.nextKP})`}"></div>
+   <div><label>Nomor SK (opsional)</label><input id="sk-no" placeholder="Mis. 823/SK-KP/2026"></div>
+   <div><label>TMT SK</label><input id="sk-tmt" type="date" value="${today}" onchange="if(${isKJ}){const y=+this.value.slice(0,4),m=+this.value.slice(5,7);$('#sk-mulai').value=m<=1?y:y+1;}"></div>
+   ${isKJ?`<div><label>Tahun mulai hitung AK baru</label><input id="sk-mulai" type="number" value="${defMulai}"></div>`:''}
+  </div>
+  <div class="sk-note">${isKJ
+   ?`Sesuai kebijakan BKN (PermenPAN-RB 1/2023 &amp; PerBKN 3/2023), kenaikan jenjang <b>mereset Angka Kredit menjadi 0,000</b>. Kelebihan ${n3(Math.max(0,r.total-r.j.kj))} AK bersifat pakai habis (tidak dibawa). Histori penilaian sebelumnya tetap tersimpan sebagai arsip.`
+   :`Kelebihan ${n3(Math.max(0,r.total-r.need))} AK tetap <b>diakumulasikan</b> (total AK ${n3(r.total)} dibawa untuk KP/KJ berikutnya dalam jenjang ${h(p.jenjang)}).`
+  }</div>
+  <p style="margin:10px 0 0"><button class="b ${isKJ?'au':''}" onclick="applySK('${isKJ?'KJ':'KP'}')">✓ ${isKJ?'Terapkan SK KJ &amp; Reset AK':'Terapkan SK KP'}</button> <button class="b gh" onclick="SK_MODE='';pak()">Batal</button></p>
+ </div>`;
+}
+function applySK(mode){
+ const{p,r}=ctx();if(!p||!r)return;
+ const tk=skTargets(p,r);
+ const tmt=$('#sk-tmt').value||new Date().toISOString().slice(0,10);
+ const noSk=($('#sk-no').value||'').trim();
+ if(mode==='KP'){
+  if(!tk.okKP)return msg('Belum memenuhi syarat AK untuk KP.');
+  const oldPkt=p.pangkat;
+  p.pangkat=tk.nextKP;
+  p.tmtPangkat=tmt;
+  D.PAK.push({
+   id:uidLocal(),nip:p.nip,nama:p.nama,tanggal:tmt,jenis:'SK-KP',
+   akKumulatif:f(r.total),kebutuhan:r.need??'',selisih:f(r.total-(r.need||0)),
+   keterangan:`SK KP: ${p.jenjang} (${oldPkt} → ${p.pangkat})${noSk?` | No: ${noSk}`:''} | TMT: ${dmy(tmt)} | AK dibawa: ${n3(r.total)}`
+  });
+  SK_MODE='';DIRTY++;saveDraft();render();
+  msg(`SK KP diterapkan: pangkat ${p.nama} otomatis berubah menjadi ${p.pangkat}. Total AK (${n3(r.total)}) tetap diakumulasikan.`,true);
+ }else if(mode==='KJ'){
+  if(!tk.okKJ)return msg('Belum memenuhi syarat AK untuk KJ.');
+  const oldJen=p.jenjang,oldPkt=p.pangkat;
+  const mulai=+($('#sk-mulai').value)||(+tmt.slice(0,4)+1);
+  D.PAK.push({
+   id:uidLocal(),nip:p.nip,nama:p.nama,tanggal:tmt,jenis:'SK-KJ',
+   akKumulatif:f(r.total),kebutuhan:r.j.kj??'',selisih:f(r.total-(r.j.kj||0)),
+   keterangan:`SK KJ: ${oldJen} (${oldPkt}) → ${tk.nextKJ.jenjang} (${tk.nextKJ.pangkat})${noSk?` | No: ${noSk}`:''} | TMT: ${dmy(tmt)} | AK direset ke 0 (pakai habis)`
+  });
+  p.jenjang=tk.nextKJ.jenjang;
+  p.pangkat=tk.nextKJ.pangkat;
+  p.tmtJabatan=tmt;
+  p.tmtPangkat=tmt;
+  p.akKonvensional='';
+  p.akIntegrasi='0';
+  p.mulaiTahun=String(mulai);
+  SK_MODE='';per='';DIRTY++;saveDraft();render();
+  msg(`SK KJ diterapkan: ${p.nama} naik menjadi ${p.jenjang} (${p.pangkat}). Angka Kredit direset ke 0,000 mulai tahun ${mulai}.`,true);
+ }
+}
+
 // ---- TAB SEKOLAH: PENILAIAN DAN PAK ----
 function pak(){
  const{p,pr,r}=ctx();
@@ -833,7 +917,7 @@ function pak(){
  <div class="g" style="align-items:end">
   <div><label>Cari cepat nama / NIP pegawai</label><input placeholder="Ketik untuk menyaring daftar..." oninput="filterPakSel(this.value)"></div>
   <div style="max-width:190px"><button class="b gh" style="width:100%" onclick="tab('peg');scrollTo(0,0)">↑ Upload PDF PAK</button></div>
-  <div><label>Pilih Pegawai</label><select id="pak-sel" onchange="sel=this.value;per='';pak()">${D.Pegawai.map(x=>`<option value="${h(x.nip)}"${x.nip==sel?' selected':''}>${h(x.nama)} (${h(x.nip)})</option>`).join('')}</select></div>
+  <div><label>Pilih Pegawai</label><select id="pak-sel" onchange="sel=this.value;per='';SK_MODE='';pak()">${D.Pegawai.map(x=>`<option value="${h(x.nip)}"${x.nip==sel?' selected':''}>${h(x.nama)} (${h(x.nip)})</option>`).join('')}</select></div>
  </div>
  <div class="sum-grid">
   <div class="sum-box"><span>AK PAK Konvensional</span><b>${r.akKonv!=null?n3(r.akKonv):'-'}</b></div>
@@ -850,10 +934,11 @@ function pak(){
  <div><label>Predikat kinerja</label><select id="n-p">${Object.keys(PR).map(x=>`<option${x=='Baik'?' selected':''}>${x}</option>`).join('')}</select></div></div>
  <p style="margin-bottom:0"><button class="b" onclick="addN()">Tambah penilaian (PAK Konversi)</button> <button class="b au" onclick="addI()">Tambah AK peningkatan ijazah (bulan = Sampai bulan)</button></p></div></div>
  <div class="c tw np"><table><thead><tr><th>Tahun</th><th>Periode</th><th>Keterangan</th><th>AK</th><th></th></tr></thead><tbody>${all.map(n=>`<tr style="${+n.tahun<+p.mulaiTahun?'opacity:.45':''}${n.id==per?';font-weight:700':''}"><td>${h(n.tahun)}</td><td>${mp(+n.bulanMulai,+n.bulanSelesai)}</td><td>${h(n.predikat||n.catatan)}</td><td>${n3(r.ak(n))}</td><td>${PR[n.predikat]?`<button class="s" style="color:var(--ink)" onclick="per='${h(n.id)}';pak()">Cetak periode ini</button>`:''}<button class="s" onclick="del(this,'Penilaian','${h(n.id)}')">Hapus</button></td></tr>`).join('')}</tbody></table></div>
+ ${(()=>{const sks=D.PAK.filter(x=>x.nip===p.nip&&(x.jenis==='SK-KP'||x.jenis==='SK-KJ'));return sks.length?`<div class="c np"><b>Riwayat SK KP / KJ</b>${sks.map(x=>`<div class="sk-hist"><b>${h(x.jenis)}</b> · ${h(x.keterangan)}</div>`).join('')}</div>`:''})()}
  ${pr?`<div class="c np"><b>${h(p.nama)}: AK kumulatif ${n3(r.total)}${r.need==null?'':' dari kebutuhan '+n3(r.need)+' ('+r.jenis+')'}</b><p>${r.need==null?'<span class="tag">Sudah di pangkat/jenjang tertinggi</span>':t(r.akOk,'AK terpenuhi')+t(r.pBaik,'predikat minimal Baik '+r.N+' tahun terakhir')+(r.jenis=='KP'?t(r.masa,'minimal 2 tahun di pangkat'):'')}</p>
  <p class="hint">${r.jenis=='KP'?'Kelebihan AK dibawa ke KP berikutnya dalam jenjang yang sama. Jika KP bersamaan dengan KJ, lakukan KJ lebih dulu.':'Cek manual: tersedia kebutuhan jabatan dan lulus uji kompetensi. Kelebihan AK tidak dibawa (pakai habis).'}</p>
  <div class="g" style="margin-top:10px"><div><label>Nomor dokumen pertama (dokumen 2 dan 3 otomatis +1 dan +2)</label><input id="d-no" type="number" value="${cfg().noAwal}" onchange="docs()"></div><div><label>Tanggal penetapan</label><input id="d-tgl" type="date" value="${new Date().toISOString().slice(0,10)}" onchange="docs()"></div></div>
- <p style="margin-bottom:0"><button class="b" onclick="savePAK()">Simpan PAK ke Sheet</button> <button class="b au" onclick="window.print()">Cetak 3 dokumen</button></p></div><div id="docs"></div>`:'<div class="c">Tambahkan penilaian (PAK Konversi) untuk membuat dokumen PAK.</div>'}`;
+ <p style="margin-bottom:0"><button class="b" onclick="savePAK()">Simpan PAK ke Sheet</button> <button class="b au" onclick="window.print()">Cetak 3 dokumen</button> ${skBtnsHtml(p,r)}</p>${skBoxHtml(p,r)}</div><div id="docs"></div>`:`<div class="c np"><b>${h(p.nama)}: AK kumulatif ${n3(r.total)}</b><p class="hint">Tambahkan penilaian (PAK Konversi) untuk membuat dokumen PAK.</p><p style="margin-bottom:0">${skBtnsHtml(p,r)}</p>${skBoxHtml(p,r)}</div>`}`;
  if(pr)docs();}
 function filterPakSel(q){
  q=q.trim().toLowerCase();
