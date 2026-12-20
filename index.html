@@ -197,16 +197,15 @@ async function handlePakPdf(file){
    const rows=[];
    tc.items.forEach(it=>{
     const str=it.str||'';if(!str.trim())return;
-    const y=Math.round(it.transform[5]/4)*4;
-    let row=rows.find(r=>Math.abs(r.y-y)<=4);
+    const y=it.transform[5];
+    let row=rows.find(r=>Math.abs(r.y-y)<=2.5);
     if(!row){row={y,items:[]};rows.push(row);}
     row.items.push({x:it.transform[4],s:str});
    });
    rows.sort((a,b)=>b.y-a.y);
    pages.push(rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(x=>x.s).join(' ').replace(/\s+/g,' ').trim()).join('\n'));
   }
-  const fullText=pages.join('\n\n---PAGE---\n\n');
-  const parsed=parsePakPdf(fullText);
+  const parsed=parsePakPdf(pages.join('\n\n---PAGE---\n\n'),pages);
   if(!parsed.pegawai.nip&&!parsed.pegawai.nama){
    msg('Tidak dapat mendeteksi data pegawai dari PDF ini. Pastikan PDF adalah dokumen digital (bukan hasil foto/scan).');
    IMP=null;peg();return;
@@ -218,7 +217,8 @@ async function handlePakPdf(file){
   msg('Gagal membaca PDF: '+e.message);
  }
 }
-function parsePakPdf(text){
+function parsePakPdf(text,pageList){
+ const pages=Array.isArray(pageList)&&pageList.length?pageList:text.split('---PAGE---');
  const clean=s=>String(s||'').replace(/^[:\s]+/,'').replace(/\s+/g,' ').trim();
  const lines=text.split('\n').map(l=>l.trim()).filter(Boolean);
  const getField=(rx)=>{
@@ -241,73 +241,90 @@ function parsePakPdf(text){
  for(const jn of J_LIST){if(new RegExp(jn,'i').test(jabRaw)){jenjang=jn;break;}}
  const tmtJabatan=toIsoDate(jabRaw);
 
- // Unit kerja multi-baris antara "8 UNIT KERJA" dan "9 INSTANSI"
+ // Unit kerja multi-baris (termasuk baris yang berada DI ATAS label "8 UNIT KERJA" karena rata tengah vertikal)
  let unit='';
- const uStart=lines.findIndex(l=>/^8\s+UNIT\s+KERJA\b/i.test(l));
- if(uStart>=0){
-  const parts=[lines[uStart].replace(/^8\s+UNIT\s+KERJA\s*:?\s*/i,'').trim()];
-  for(let i=uStart+1;i<Math.min(lines.length,uStart+6);i++){
-   if(/^9\s+INSTANSI\b/i.test(lines[i])||/^HASIL\s+PENILAIAN/i.test(lines[i])||/^KONVERSI\s+PREDIKAT/i.test(lines[i]))break;
-   parts.push(lines[i]);
+ for(const pgTxt of pages){
+  const pLines=pgTxt.split('\n').map(l=>l.trim()).filter(Boolean);
+  const jIdx=pLines.findIndex(l=>/^7\s+JABATAN\b/i.test(l));
+  const iIdx=pLines.findIndex((l,idx)=>idx>jIdx&&/^9\s+INSTANSI\b/i.test(l));
+  if(jIdx>=0&&iIdx>jIdx){
+   const seg=pLines.slice(jIdx+1,iIdx).map(l=>l.replace(/^8\s*/,'').replace(/^UNIT\s+KERJA\s*/i,'').replace(/^[:\s]+/,'').trim()).filter(Boolean);
+   const cand=clean(seg.join(' '));
+   if(cand.length>unit.length)unit=cand;
   }
-  unit=clean(parts.join(' '));
+ }
+ if(!unit){
+  const uStart=lines.findIndex(l=>/^8\s+UNIT\s+KERJA\b/i.test(l));
+  if(uStart>=0)unit=clean(lines[uStart].replace(/^8\s+UNIT\s+KERJA\s*:?\s*/i,''));
  }
 
- // Deteksi AK awal (baris "YYYY s.d Desember ... <angka>") & histori penilaian pada halaman Akumulasi
+ // Deteksi AK awal & histori penilaian khusus dari blok "AKUMULASI ANGKA KREDIT"
  let akIntegrasi=0,mulaiTahun='2023';
  const penilaian=[];
  const addPen=(o)=>{
   const exists=penilaian.some(x=>x.tahun==o.tahun&&x.bulanMulai==o.bulanMulai&&x.bulanSelesai==o.bulanSelesai&&x.predikat==o.predikat&&String(x.akIjazah)==String(o.akIjazah));
   if(!exists)penilaian.push(o);
  };
- const baseRx=/^(20\d{2})\s+s\.?d\.?\s*Desember\b.*?([\d]+[.,][\d]{1,3})\s*$/i;
- const rowRx=/^(20\d{2})\s+([A-Za-z]+)(?:\s*(?:-|–|s\.?d\.?)\s*([A-Za-z]+))?\s+(Sangat\s+Baik|Butuh\s+Perbaikan|Sangat\s+Kurang|Kurang|Baik|Peningkatan\s+pendidikan)\b(.*?)$/i;
- lines.forEach(l=>{
-  const bm=l.match(baseRx);
-  if(bm&&!akIntegrasi){
-   akIntegrasi=parseAkNum(bm[2]);
-   mulaiTahun=String(Number(bm[1])+1);
+ const PCT_MAP={150:'Sangat Baik',100:'Baik',75:'Butuh Perbaikan',50:'Kurang',25:'Sangat Kurang'};
+ const MONTH_RX=/\b(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\b/gi;
+ const onlyMonthFrag=s=>/^[A-Za-z\s\-–\.]+$/.test(s)&&MONTH_RX.test(s)&&!/HASIL|TAHUN|PERIODIK|PREDIKAT|PROSENTASE|KOEFISIEN|JUMLAH|ANGKA|Ditetapkan|Tembusan|UNIT/i.test(s)&&(MONTH_RX.lastIndex=0,true);
+ const getMonths=s=>{const ms=[];let m;MONTH_RX.lastIndex=0;while((m=MONTH_RX.exec(s))!==null){ms.push(BLN_MAP[m[1].toLowerCase()]);}return ms;};
+ const getPred=s=>{
+  for(const prName of PR_LIST){if(new RegExp(prName.replace(/\s+/g,'\\s+'),'i').test(s))return prName;}
+  const pm=s.match(/\b(150|100|75|50|25)\s*%/);
+  return pm?PCT_MAP[pm[1]]:'';
+ };
+
+ const akPage=pages.find(pg=>/AKUMULASI\s+ANGKA\s+KREDIT/i.test(pg))||text;
+ const aLines=akPage.split('\n').map(l=>l.trim()).filter(Boolean);
+ const startT=aLines.findIndex(l=>/HASIL\s+PENILAIAN\s+ANGKA\s+KREDIT/i.test(l));
+ const endT=aLines.findIndex((l,idx)=>idx>startT&&/JUMLAH\s+ANGKA\s+KREDIT/i.test(l));
+ const tbl=startT>=0?aLines.slice(startT+1,endT>startT?endT:aLines.length):aLines;
+
+ // Ambil setiap baris yang memuat tahun 20XX (di awal baris), gabungkan pecahan bulan di baris atas/bawahnya
+ const yearIdx=[];
+ tbl.forEach((l,i)=>{
+  if(/^(20\d{2})\b/.test(l)&&!/^(20\d{2})\s*$/.test(l)&&!/^\d+\s+2\s+3/.test(l))yearIdx.push(i);
+ });
+ yearIdx.forEach(i=>{
+  const line=tbl[i];
+  const ym=line.match(/^(20\d{2})\b/);if(!ym)return;
+  const tahun=ym[1];
+  const isYearLine=k=>yearIdx.includes(k)||/^(20\d{2})\b/.test(tbl[k]||'');
+  let combined=line;
+  // Cek pecahan bulan tepat di atas/bawah baris tahun (mis. "Januari -" di atas dan "Desember" di bawah)
+  const prev=(i>0&&!isYearLine(i-1)&&onlyMonthFrag(tbl[i-1]))?tbl[i-1]:'';
+  const next=(i+1<tbl.length&&!isYearLine(i+1)&&onlyMonthFrag(tbl[i+1]))?tbl[i+1]:'';
+  const monthPool=`${prev} ${line} ${next}`;
+  if(/s\.?d\.?\s*Desember/i.test(line)&&!getPred(line)&&!/peningkatan\s+pendidikan/i.test(line)){
+   const nums=line.match(/[\d]+[.,][\d]{1,3}/g);
+   if(nums&&!akIntegrasi){
+    akIntegrasi=parseAkNum(nums[nums.length-1]);
+    mulaiTahun=String(Number(tahun)+1);
+   }
    return;
   }
-  const rm=l.match(rowRx);
-  if(rm){
-   const tahun=rm[1];
-   const b1=BLN_MAP[rm[2].toLowerCase()]||1;
-   const b2=rm[3]?(BLN_MAP[rm[3].toLowerCase()]||b1):b1;
-   const prRaw=rm[4].replace(/\s+/g,' ').trim();
-   if(/peningkatan\s+pendidikan/i.test(prRaw)){
-    const nums=rm[5].match(/[\d]+[.,][\d]{1,3}/g);
-    const val=nums?parseAkNum(nums[nums.length-1]):0;
-    addPen({tahun,bulanMulai:String(b2),bulanSelesai:String(b2),predikat:'',akIjazah:val||'',catatan:'Peningkatan pendidikan'});
-   }else{
-    const pred=PR_LIST.find(x=>x.toLowerCase()===prRaw.toLowerCase())||'Baik';
-    addPen({tahun,bulanMulai:String(b1),bulanSelesai:String(b2),predikat:pred,akIjazah:'',catatan:''});
-   }
+  const ms=getMonths(monthPool);
+  const b1=ms.length?ms[0]:1;
+  const b2=ms.length>=2?ms[ms.length-1]:b1;
+  if(/peningkatan\s+pendidikan/i.test(combined)){
+   const nums=combined.match(/[\d]+[.,][\d]{1,3}/g);
+   const val=nums?parseAkNum(nums[nums.length-1]):0;
+   addPen({tahun,bulanMulai:String(b2),bulanSelesai:String(b2),predikat:'',akIjazah:val||'',catatan:'Peningkatan pendidikan'});
+   return;
+  }
+  const pred=getPred(monthPool);
+  if(pred){
+   addPen({tahun,bulanMulai:String(b1),bulanSelesai:String(b2),predikat:pred,akIjazah:'',catatan:''});
   }
  });
- // Jika baris konversi tahun itu tidak muncul di baris tunggal karena terpotong 2 baris, cek juga pola bulan di baris berikutnya
- for(let i=0;i<lines.length;i++){
-  const m=lines[i].match(/^(20\d{2})\s+([A-Za-z]+)\s*(?:-|–|s\.?d\.?)\s*$/i);
-  if(m&&lines[i+1]){
-   const joined=`${m[1]} ${m[2]} - ${lines[i+1]}`;
-   const rm=joined.match(rowRx);
-   if(rm){
-    const tahun=rm[1],b1=BLN_MAP[rm[2].toLowerCase()]||1,b2=rm[3]?(BLN_MAP[rm[3].toLowerCase()]||b1):b1;
-    const pred=PR_LIST.find(x=>x.toLowerCase()===rm[4].replace(/\s+/g,' ').toLowerCase())||'Baik';
-    addPen({tahun,bulanMulai:String(b1),bulanSelesai:String(b2),predikat:pred,akIjazah:'',catatan:''});
-   }
-  }
- }
- // Fallback jika hanya ada data AK Konversi di halaman 1
+
+ // Fallback jika PDF hanya punya halaman 1 (Konversi Predikat Kinerja) tanpa tabel Akumulasi
  if(!penilaian.length){
   const pm=text.match(/Periode\s*:?\s*(\d{2})-(\d{2})-(\d{4})\s+s\.?d\.?\s*(\d{2})-(\d{2})-(\d{4})/i);
   if(pm){
-   for(const prName of PR_LIST){
-    if(new RegExp(`\\b${prName}\\b\\s+\\d+\\s*%`,'i').test(text)){
-     addPen({tahun:pm[3],bulanMulai:String(+pm[2]),bulanSelesai:String(+pm[5]),predikat:prName,akIjazah:'',catatan:''});
-     break;
-    }
-   }
+   const pred=getPred(pages[0]||text);
+   if(pred)addPen({tahun:pm[3],bulanMulai:String(+pm[2]),bulanSelesai:String(+pm[5]),predikat:pred,akIjazah:'',catatan:''});
   }
  }
  penilaian.sort((a,b)=>(+a.tahun*100+ +a.bulanSelesai)-(+b.tahun*100+ +b.bulanSelesai));
@@ -326,6 +343,11 @@ function applyImportedPak(){
   if(!ex.akKonvensional)ex.akKonvensional='';
  }else{
   D.Pegawai.push({id:uidLocal(),...p});
+ }
+ // Ganti histori penilaian reguler untuk tahun yang sama dari PDF agar hasil upload ulang bersih tanpa duplikat
+ const impYears=new Set(IMP.penilaian.filter(n=>!n.akIjazah).map(n=>String(n.tahun)));
+ if(impYears.size){
+  D.Penilaian=D.Penilaian.filter(x=>!(x.nip===p.nip&&!x.akIjazah&&impYears.has(String(x.tahun))));
  }
  let added=0;
  IMP.penilaian.forEach(n=>{
